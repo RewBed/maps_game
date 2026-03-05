@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Players Live Map</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.6.1/ol.css" />
+    <style>
+      html,
+      body,
+      #map {
+        height: 100%;
+        width: 100%;
+        margin: 0;
+      }
+
+      .panel {
+        position: absolute;
+        z-index: 1000;
+        top: 12px;
+        left: 12px;
+        background: rgba(255, 255, 255, 0.95);
+        border: 1px solid #d6d6d6;
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-family: Arial, sans-serif;
+        font-size: 13px;
+        line-height: 1.4;
+        min-width: 230px;
+      }
+
+      .status {
+        color: #555;
+        margin-top: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="panel">
+      <div><strong>Live players</strong></div>
+      <div id="playersCount">Players: 0</div>
+      <div id="followState">Follow: off</div>
+      <div id="status" class="status">Connecting...</div>
+    </div>
+    <div id="map"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/ol@10.6.1/dist/ol.js"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+      const playerStyle = (playerId) =>
+        new ol.style.Style({
+          image: new ol.style.RegularShape({
+            points: 4,
+            radius: 10,
+            radius2: 6,
+            angle: Math.PI / 4,
+            fill: new ol.style.Fill({ color: '#1f7a8c' }),
+            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 }),
+          }),
+          text: new ol.style.Text({
+            text: playerId,
+            offsetY: 22,
+            font: '12px Arial',
+            fill: new ol.style.Fill({ color: '#222' }),
+            backgroundFill: new ol.style.Fill({ color: 'rgba(255,255,255,0.85)' }),
+            padding: [2, 4, 2, 4],
+          }),
+        });
+
+      const playersSource = new ol.source.Vector();
+      const playersLayer = new ol.layer.Vector({ source: playersSource });
+
+      const map = new ol.Map({
+        target: 'map',
+        layers: [
+          new ol.layer.Tile({
+            source: new ol.source.OSM(),
+          }),
+          playersLayer,
+        ],
+        view: new ol.View({
+          center: ol.proj.fromLonLat([37.618423, 55.751244]),
+          zoom: 10,
+        }),
+      });
+
+      const markers = new Map();
+      const playersCountNode = document.getElementById('playersCount');
+      const followStateNode = document.getElementById('followState');
+      const statusNode = document.getElementById('status');
+      let followedPlayerId = null;
+
+      const updatePlayersCount = () => {
+        playersCountNode.textContent = `Players: ${markers.size}`;
+      };
+
+      const setStatus = (text) => {
+        statusNode.textContent = text;
+      };
+
+      const updateFollowState = () => {
+        followStateNode.textContent = followedPlayerId
+          ? `Follow: ${followedPlayerId}`
+          : 'Follow: off';
+      };
+
+      const centerOnPlayer = (player) => {
+        map.getView().setCenter(ol.proj.fromLonLat([player.lng, player.lat]));
+      };
+
+      const renderPlayer = (player) => {
+        if (!player || !player.playerId) {
+          return;
+        }
+
+        const point = new ol.geom.Point(ol.proj.fromLonLat([player.lng, player.lat]));
+
+        if (!markers.has(player.playerId)) {
+          const feature = new ol.Feature({
+            geometry: point,
+            playerId: player.playerId,
+          });
+          feature.setStyle(playerStyle(player.playerId));
+          markers.set(player.playerId, feature);
+          playersSource.addFeature(feature);
+          updatePlayersCount();
+          return;
+        }
+
+        const feature = markers.get(player.playerId);
+        feature.setGeometry(point);
+
+        if (followedPlayerId === player.playerId) {
+          centerOnPlayer(player);
+        }
+      };
+
+      const removePlayer = (playerId) => {
+        const feature = markers.get(playerId);
+        if (!feature) {
+          return;
+        }
+
+        playersSource.removeFeature(feature);
+        markers.delete(playerId);
+        updatePlayersCount();
+
+        if (followedPlayerId === playerId) {
+          followedPlayerId = null;
+          updateFollowState();
+        }
+      };
+
+      const socket = io('/tracking');
+
+      socket.on('connect', () => {
+        setStatus(`Connected: ${socket.id}`);
+        socket.emit('client:register', { role: 'viewer' });
+      });
+
+      socket.on('disconnect', () => {
+        setStatus('Disconnected');
+      });
+
+      socket.on('connect_error', (err) => {
+        setStatus(`Connect error: ${err.message}`);
+      });
+
+      socket.on('server:error', (err) => {
+        const text = err && err.message ? err.message : 'Unknown server error';
+        setStatus(`Server error: ${text}`);
+      });
+
+      socket.on('players:snapshot', (players) => {
+        markers.forEach((feature) => playersSource.removeFeature(feature));
+        markers.clear();
+        if (Array.isArray(players)) {
+          players.forEach(renderPlayer);
+        }
+        updatePlayersCount();
+      });
+
+      socket.on('player:updated', (player) => {
+        renderPlayer(player);
+      });
+
+      socket.on('player:removed', (payload) => {
+        if (payload && payload.playerId) {
+          removePlayer(payload.playerId);
+        }
+      });
+
+      map.on('singleclick', (event) => {
+        let clickedFeature = null;
+        map.forEachFeatureAtPixel(event.pixel, (feature) => {
+          clickedFeature = feature;
+          return true;
+        });
+
+        if (!clickedFeature) {
+          followedPlayerId = null;
+          updateFollowState();
+          return;
+        }
+
+        const playerId = clickedFeature.get('playerId');
+        if (!playerId) {
+          followedPlayerId = null;
+          updateFollowState();
+          return;
+        }
+
+        followedPlayerId = playerId;
+        updateFollowState();
+
+        const geometry = clickedFeature.getGeometry();
+        if (geometry) {
+          map.getView().setCenter(geometry.getCoordinates());
+        }
+      });
+
+      updateFollowState();
+    </script>
+  </body>
+</html>
