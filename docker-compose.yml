@@ -9,4 +9,17 @@ services:
     environment:
       PORT: 3000
       NODE_ENV: production
+      VIRTUAL_HOST: maps-game.rewbed.ru
+      LETSENCRYPT_HOST: maps-game.rewbed.ru
+      LETSENCRYPT_EMAIL: rewbed@gmail.com
+      VIRTUAL_PORT: 3000
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
+    networks:
+      - ssl-proxy
+
+networks:
+  ssl-proxy:
+    name: ssl-proxy
+    driver: bridge
