@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: maps-backend
     ports:
-      - "${HOST_PORT:-3000}:3000"
+      - "${HOST_PORT:-3789}:3000"
     environment:
       PORT: 3000
       NODE_ENV: production
